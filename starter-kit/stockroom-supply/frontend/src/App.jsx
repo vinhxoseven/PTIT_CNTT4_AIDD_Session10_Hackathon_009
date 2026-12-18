@@ -4,9 +4,11 @@ import {
   createRequest,
   fetchHealth,
   fetchMaterials,
+  fetchMonthlyReport,
   fetchRequestDetail,
   fetchRequests,
   increaseRequestQuantity,
+  issueRequest,
 } from "./api/requestsApi";
 
 const INITIAL_FORM = {
@@ -41,6 +43,10 @@ export default function App() {
   const [increaseTarget, setIncreaseTarget] = useState(null);
   const [newQuantityInput, setNewQuantityInput] = useState("");
   const [historyDetail, setHistoryDetail] = useState(null);
+  const [issueTarget, setIssueTarget] = useState(null);
+  const [deliveryTypeInput, setDeliveryTypeInput] = useState("PICKUP");
+  const [reportMonth, setReportMonth] = useState("2026-12");
+  const [reportData, setReportData] = useState(null);
 
   async function refreshList(nextFilters = filters) {
     try {
@@ -57,8 +63,18 @@ export default function App() {
     }
   }
 
+  async function loadReport(month = reportMonth) {
+    try {
+      const data = await fetchMonthlyReport(month);
+      setReportData(data);
+    } catch (err) {
+      setBanner({ type: "err", text: err.message });
+    }
+  }
+
   useEffect(() => {
     refreshList();
+    loadReport("2026-12");
   }, []);
 
   async function handleCreate(event) {
@@ -115,6 +131,27 @@ export default function App() {
     try {
       const data = await fetchRequestDetail(id);
       setHistoryDetail(data);
+    } catch (err) {
+      setBanner({ type: "err", text: err.message });
+    }
+  }
+
+  function openIssue(request) {
+    setIssueTarget(request);
+    setDeliveryTypeInput("PICKUP");
+  }
+
+  async function handleIssueSubmit(event) {
+    event.preventDefault();
+    if (!issueTarget) return;
+    try {
+      const data = await issueRequest(issueTarget.id, deliveryTypeInput);
+      setBanner({
+        type: "ok",
+        text: `Đã xuất kho yêu cầu #${issueTarget.id} · Tổng tiền: ${money(data.request.totalAmount)}`,
+      });
+      setIssueTarget(null);
+      await Promise.all([refreshList(), loadReport(reportMonth)]);
     } catch (err) {
       setBanner({ type: "err", text: err.message });
     }
@@ -197,7 +234,7 @@ export default function App() {
         <table>
           <thead>
             <tr>
-              <th>ID</th><th>Vật tư</th><th>Phòng ban</th><th>Ngày cần</th><th>Số lượng</th><th>Tiền hàng</th><th>Trạng thái</th><th>Thao tác</th>
+              <th>ID</th><th>Vật tư</th><th>Phòng ban</th><th>Ngày cần</th><th>Số lượng</th><th>Tạm tính</th><th>Tổng xuất</th><th>Trạng thái</th><th>Thao tác</th>
             </tr>
           </thead>
           <tbody>
@@ -209,11 +246,17 @@ export default function App() {
                 <td>{request.neededDate}</td>
                 <td>{request.quantity}</td>
                 <td>{money(request.baseAmount + request.addedAmount)}</td>
+                <td>{request.status === "ISSUED" ? money(request.totalAmount) : "-"}</td>
                 <td>{STATUS_LABELS[request.status] || request.status}</td>
                 <td>
                   {request.status === "PENDING" && (
                     <button type="button" onClick={() => handleApprove(request.id)}>
                       Duyệt
+                    </button>
+                  )}
+                  {request.status === "APPROVED" && (
+                    <button type="button" onClick={() => openIssue(request)}>
+                      Xuất kho
                     </button>
                   )}
                   {(request.status === "PENDING" || request.status === "APPROVED") && (
@@ -253,6 +296,25 @@ export default function App() {
         </div>
       )}
 
+      {issueTarget && (
+        <div className="card">
+          <h3>Xuất kho yêu cầu #{issueTarget.id} ({issueTarget.material?.name})</h3>
+          <p className="meta">
+            Số lượng xuất: {issueTarget.quantity} · Tồn kho hiện tại: {issueTarget.material?.stockQuantity} · Tạm tính: {money(issueTarget.baseAmount + issueTarget.addedAmount)}
+          </p>
+          <form className="filter-row" onSubmit={handleIssueSubmit}>
+            <select value={deliveryTypeInput} onChange={(e) => setDeliveryTypeInput(e.target.value)}>
+              <option value="PICKUP">PICKUP – Tự nhận tại kho (0 VND)</option>
+              <option value="DOOR">DOOR – Giao tận phòng ban (30.000 VND, miễn phí từ 1.500.000)</option>
+            </select>
+            <button type="submit">Xác nhận xuất kho</button>
+            <button type="button" className="secondary" onClick={() => setIssueTarget(null)}>
+              Hủy
+            </button>
+          </form>
+        </div>
+      )}
+
       {historyDetail && (
         <div className="card">
           <div className="filter-row" style={{ justifyContent: "space-between", alignItems: "center" }}>
@@ -282,6 +344,45 @@ export default function App() {
           )}
         </div>
       )}
+      <div className="card">
+        <h3>Báo cáo xuất kho theo tháng</h3>
+        <div className="filter-row">
+          <input
+            type="month"
+            value={reportMonth}
+            onChange={(e) => {
+              setReportMonth(e.target.value);
+              if (e.target.value) loadReport(e.target.value);
+            }}
+            aria-label="Tháng báo cáo"
+          />
+          <button type="button" onClick={() => loadReport(reportMonth)}>
+            Xem báo cáo
+          </button>
+        </div>
+        {reportData && (
+          <>
+            <table>
+              <thead>
+                <tr><th>Loại vật tư</th><th>Số yêu cầu đã xuất</th><th>Tổng số lượng</th><th>Tổng tiền</th></tr>
+              </thead>
+              <tbody>
+                {reportData.categories.map((row) => (
+                  <tr key={row.category}>
+                    <td>{CATEGORY_LABELS[row.category] || row.category} ({row.category})</td>
+                    <td>{row.requestCount}</td>
+                    <td>{row.totalQuantity}</td>
+                    <td>{money(row.totalAmount)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <p className="meta" style={{ marginTop: 10 }}>
+              Tổng tháng {reportData.month}: <strong>{reportData.totalRequests}</strong> yêu cầu · Tổng tiền: <strong>{money(reportData.totalAmount)}</strong>
+            </p>
+          </>
+        )}
+      </div>
     </div>
   );
 }
